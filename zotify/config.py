@@ -681,16 +681,27 @@ class LoginHandler:
         return creds
     
     @staticmethod
-    def create_oauth(client_id: str) -> OAuth:
+    def oauth_create(client_id: str) -> OAuth:
         redirect_url = f"http://{Zotify.CONFIG.get_oauth_address()}:{Zotify.CONFIG.get_oauth_port()}/login"
         def oauth_print(url):
             Printer.new_print(PrintChannel.MANDATORY, f"Click on the following link to login:\n{url}")
         
         timeout = Zotify.CONFIG.get_oauth_timeout()
         return OAuth(client_id, redirect_url, oauth_print).set_scopes(SCOPES).set_listen_all(True).set_timeout(timeout)
+    @classmethod
+    def oauth_cred_login(cls, oauth_creds: dict | None) -> None:
+        if not oauth_creds: return
+        cls.OAUTH = cls.oauth_create(oauth_creds["client_id"]).ingest_token_response(oauth_creds).refresh_token()
+    @classmethod
+    def oauth_link_login(cls) -> None:
+        cls.OAUTH = cls.oauth_create(Zotify.CONFIG.get_api_client_id()).run_callback_server().request_token()
+    @classmethod
+    def oauth_save(cls) -> None:
+        if not Zotify.CONFIG.get_save_credentials() or not cls.OAUTH: return
+        safe_json_dump(Zotify.CONFIG.get_api_credentials_location(), cls.OAUTH.credentials())
     
     @staticmethod
-    def get_login5_from_args(args) -> dict | None:
+    def login5_from_args(args) -> dict | None:
         if args.username in {None, ""} or args.token in {None, ""}:
             return
         elif not str(args.username).isalnum():
@@ -701,36 +712,29 @@ class LoginHandler:
         return {"username": str(args.username),
                 "credentials": str(args.token),
                 "type": AuthenticationType.keys()[1]}
-    
     @classmethod
     def login5_cred_login(cls, login5_creds: dict | None) -> None:
         if not login5_creds: return
         b64creds = b64encode(dumps(login5_creds, ensure_ascii=True).encode("ascii"))
         cls.SESSION = cls.SESSION_BUILDER.stored(b64creds).create()
-    
-    @classmethod
-    def oauth_cred_login(cls, oauth_creds: dict | None) -> None:
-        if not oauth_creds: return
-        cls.OAUTH = cls.create_oauth(oauth_creds["client_id"]).ingest_token_response(oauth_creds)
-        cls.OAUTH.refresh_token()
-    
-    @classmethod
-    def oauth_link_login(cls) -> None:
-        cls.OAUTH = cls.create_oauth(Zotify.CONFIG.get_api_client_id())
-        cls.OAUTH.flow()
-    
     @classmethod
     def login5_link_login(cls) -> None:
-        cls.SESSION_BUILDER.login_credentials = cls.create_oauth(MercuryRequests.keymaster_client_id).flow()
+        cls.SESSION_BUILDER.login_credentials = cls.oauth_create(MercuryRequests.keymaster_client_id).flow()
         cls.SESSION = cls.SESSION_BUILDER.create()
-    
+    @classmethod
+    def login5_save(cls) -> None:
+        if not Zotify.CONFIG.get_save_credentials() or not cls.SESSION: return
+        safe_json_dump(Zotify.CONFIG.get_credentials_location(), cls.SESSION.credentials())
     @classmethod
     def login5_reconnect(cls) -> Session:
-        try: cls.SESSION.reconnect()
+        try: 
+            cls.SESSION.reconnect()
         except:
             Printer.hashtaged(PrintChannel.MANDATORY, 'RECONNECT FAILED, REBUILDING SESSION FROM SCRATCH AFTER DELAY')
             sleep(10)
             cls.SESSION = cls.SESSION_BUILDER.create()
+        finally:
+            cls.login5_save()
         return cls.SESSION
     
     @classmethod
@@ -747,6 +751,7 @@ class LoginHandler:
             try: cls.login5_link_login()
             except Exception as e:
                 Printer.hashtaged(PrintChannel.MANDATORY, f'Login5 failed! {e.args[0]}')
+        cls.login5_save()
         
         if not Zotify.CONFIG.permit_client_api(): return
         if not cls.OAUTH: 
@@ -757,19 +762,11 @@ class LoginHandler:
             try: cls.oauth_link_login()
             except Exception as e:
                 Printer.hashtaged(PrintChannel.MANDATORY, f'Custom Client API failed! {e.args[0]}')
+        cls.oauth_save()
     
     @classmethod
     def login_success(cls) -> bool:
         return bool(cls.SESSION and (Zotify.CONFIG.permit_client_api() == bool(cls.OAUTH)))
-    
-    @classmethod
-    def save_credentials(cls) -> None:
-        if not Zotify.CONFIG.get_save_credentials():
-            return
-        if cls.SESSION:
-            safe_json_dump(Zotify.CONFIG.get_credentials_location(), cls.SESSION.credentials())
-        if cls.OAUTH:
-            cls.OAUTH.save_creds(Zotify.CONFIG.get_api_credentials_location())
     
     @classmethod
     def login(cls, args) -> Session | None:
@@ -780,7 +777,6 @@ class LoginHandler:
                 sleep(retry_delay)
             cls.attempt_login(args)
             if cls.login_success():
-                cls.save_credentials()
                 return cls.SESSION
             retry_delay = Zotify.CONFIG.get_retry_delay(login_retry)
             login_retry += 1
